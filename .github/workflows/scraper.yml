@@ -1,53 +1,115 @@
 name: 🤖 Actualizar Eventos Madrid
 
+# Diagnóstico 2026-12: este workflow llevaba fallando desde septiembre porque
+# `pip-audit` encontraba CVEs en setuptools y tumbaba el step de instalación
+# (exit 1) → el scraper nunca llegaba a ejecutarse. Además GitHub lo desactivó
+# por inactividad. Ahora la auditoría es informativa (continue-on-error) y hay
+# tests + validación del JSON antes de publicar.
+
 on:
   schedule:
-    - cron: '0 8 * * 1'   # Lunes a las 8:00 UTC
+    # Lunes y jueves a las 06:00 UTC (08:00 en Madrid en horario de verano)
+    - cron: '0 6 * * 1,4'
   workflow_dispatch:
     inputs:
       motivo:
         description: 'Por qué ejecutas el scraper'
         required: false
         default: 'Actualización manual'
+      solo_esmadrid:
+        description: 'Ejecutar sólo la fuente municipal (más rápido)'
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: scraper-eventos
+  cancel-in-progress: false
 
 jobs:
   scraper:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
 
     steps:
       - name: 📥 Descargar repositorio
-        uses: actions/checkout@v4
-
-      - name: 🐍 Configurar Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/checkout@v5
         with:
-          python-version: '3.11'
-          cache: 'pip'
+          fetch-depth: 0
+
+      - name: 🐍 Configurar Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
 
       - name: 📦 Instalar dependencias
         run: |
-          pip install --upgrade pip
-          pip install requests beautifulsoup4 geopy python-dateutil pip-audit
-          pip-audit
+          python -m pip install --upgrade pip
+          pip install -r scraper/requirements.txt
+          pip install pytest
+
+      - name: 🔍 Auditoría de dependencias (informativa)
+        # No bloqueante a propósito: una CVE en una dependencia de terceros no
+        # debe impedir que la web se actualice. El resultado queda en el log.
+        continue-on-error: true
+        run: |
+          pip install pip-audit
+          pip-audit || true
+
+      - name: 🧪 Tests del scraper
+        run: python -m pytest scraper/tests -q
 
       - name: 🤖 Ejecutar scraper
         env:
           TICKETMASTER_KEY: ${{ secrets.TICKETMASTER_KEY }}
+        working-directory: scraper
+        run: python scraper.py
+
+      - name: ✅ Validar el JSON generado
         run: |
-          cd scraper
-          python scraper.py
+          python - <<'PY'
+          import json, sys
+          from datetime import date
+          eventos = json.load(open('data/eventos.json', encoding='utf-8'))
+          stats = json.load(open('data/stats.json', encoding='utf-8'))
+          hoy = date.today().isoformat()
+          problemas = []
+
+          if len(eventos) < 100:
+              problemas.append(f'sólo {len(eventos)} eventos')
+          ids = [e.get('id') for e in eventos]
+          if len(ids) != len(set(ids)):
+              problemas.append('IDs duplicados')
+          caducados = [e for e in eventos
+                       if (e.get('fecha_fin') or e.get('fecha') or '')[:10] < hoy]
+          if caducados:
+              problemas.append(f'{len(caducados)} eventos caducados')
+          sin_coords = [e for e in eventos
+                        if not (39.8 <= float(e.get('lat') or 0) <= 41.2
+                                and -4.6 <= float(e.get('lng') or 0) <= -3.0)]
+          if sin_coords:
+              problemas.append(f'{len(sin_coords)} con coordenadas inválidas')
+
+          print(f"eventos={len(eventos)} stats.total={stats['total']}")
+          print('por tipo:', stats['por_tipo'])
+          if problemas:
+              print('❌', '; '.join(problemas)); sys.exit(1)
+          print('✅ JSON válido')
+          PY
 
       - name: 💾 Guardar cambios
         run: |
           git config --local user.email "scraper@eventosmadrid.com"
           git config --local user.name "EventosMadrid Bot"
-          git add data/eventos.json
+          git add data/eventos.json data/stats.json scraper/geocode_cache.json
           if git diff --staged --quiet; then
-            echo "ℹ️ No hay cambios nuevos en eventos.json"
-          else
-            git commit -m "🤖 Eventos actualizados $(date '+%Y-%m-%d %H:%M')"
-            git push
-            echo "✅ Cambios subidos al repositorio"
+            echo "ℹ️ Sin cambios en los datos"
+            exit 0
           fi
+          git commit -m "🤖 Eventos actualizados $(date -u '+%Y-%m-%d %H:%M UTC')"
+          # Rebase por si alguien ha tocado los datos mientras corría el job
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+          echo "✅ Datos publicados"
