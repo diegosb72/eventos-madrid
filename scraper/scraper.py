@@ -38,6 +38,7 @@ Uso:
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import logging
@@ -47,18 +48,22 @@ import re
 import sys
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
 import requests
+from bs4 import BeautifulSoup
 
 # Permite tanto `python scraper.py` como `python -m scraper.scraper`.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:  # pragma: no cover - depende de cómo se invoque
     from . import config
+    from . import sources_municipales as municipal
 except ImportError:  # pragma: no cover
     import config  # type: ignore
+    import sources_municipales as municipal  # type: ignore
 
 LOG = logging.getLogger("eventos-madrid")
 
@@ -66,6 +71,14 @@ TIPOS_VALIDOS = ("concierto", "fiesta", "mercado", "cultural", "gastronomia", "d
 RANGO_LAT = (39.8, 41.2)
 RANGO_LNG = (-4.6, -3.0)
 COORD_CENTRO_MADRID = (40.4168, -3.7038)
+
+# "Lugares" que en realidad no son una dirección: geocodificarlos devolvería
+# el centro del municipio (o de otro municipio cercano con el mismo nombre).
+GENERICOS_SIN_DIRECCION = {
+    "centro", "el centro", "varios", "varios lugares", "por determinar",
+    "municipio", "plaza", "calle", "parque", "auditorio", "biblioteca",
+    "centro cultural", "casa de cultura", "espacio joven", "polideportivo",
+}
 
 ZONA_POR_DEFECTO = "Madrid"
 
@@ -221,11 +234,11 @@ def id_estable(semilla: str) -> int:
 # Caché de geocodificación (se versiona en el repo)
 # ──────────────────────────────────────────────────────────────────────
 
-class CacheGeocoding:
+class CacheJson:
     def __init__(self, ruta: Path, activa: bool = True):
         self.ruta = ruta
         self.activa = activa
-        self.datos: dict[str, list[float] | None] = {}
+        self.datos: dict[str, Any] = {}
         self.sucios = False
         self.nuevas_consultas = 0
         if ruta.exists():
@@ -235,10 +248,10 @@ class CacheGeocoding:
                 LOG.warning("Caché de geocoding ilegible, se recrea: %s", ruta)
                 self.datos = {}
 
-    def get(self, clave: str) -> list[float] | None:
+    def get(self, clave: str) -> Any:
         return self.datos.get(clave)
 
-    def set(self, clave: str, valor: list[float] | None) -> None:
+    def set(self, clave: str, valor: Any) -> None:
         if self.datos.get(clave, "___") != valor:
             self.datos[clave] = valor
             self.sucios = True
@@ -252,6 +265,10 @@ class CacheGeocoding:
             encoding="utf-8",
         )
         LOG.info("Caché de geocoding guardada: %s (%d entradas)", self.ruta.name, len(self.datos))
+
+
+# Alias por compatibilidad con la v1 del módulo
+CacheGeocoding = CacheJson
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -283,6 +300,8 @@ class EventosScraper:
         self.stats = {
             "esmadrid": 0,
             "ticketmaster": 0,
+            "municipales": 0,
+            "por_municipio": {},
             "descartados_fecha": 0,
             "descartados_incompletos": 0,
             "duplicados": 0,
@@ -297,12 +316,15 @@ class EventosScraper:
         }
 
         cache_path = self.raiz / config.GEOCODE_CACHE_PATH
-        self.cache = CacheGeocoding(cache_path, activa=not dry_run)
+        self.cache = CacheJson(cache_path, activa=not dry_run)
+        self.venue_cache = CacheJson(self.raiz / config.VENUE_CACHE_PATH, activa=not dry_run)
+        self._detalles_fetch = 0
+        self._detalles_max = 170  # tope global de fichas por ejecución
 
         self.geocodificar = geocodificar and config.GEOCODING_ENABLED
         self._geolocator = None
         self._nominatim_llamadas = 0
-        self._nominatim_max = 80  # techo por ejecución (CI rápido y educado)
+        self._nominatim_max = 120  # techo por ejecución (el resto sale de caché)
 
         self.hoy = date.today()
         self.horizonte = self.hoy + timedelta(days=365 * config.MAX_ANIOS_FUTURO)
@@ -360,6 +382,27 @@ class EventosScraper:
                 time.sleep(3 * intento)
         return None
 
+    def _get_soup(self, url: str) -> BeautifulSoup | None:
+        """Descarga HTML con reintentos. `None` si no se puede."""
+        for intento in range(1, config.MAX_RETRIES + 1):
+            try:
+                resp = requests.get(url, headers=config.HTML_HEADERS,
+                                    timeout=config.REQUEST_TIMEOUT)
+                if resp.status_code == 429:
+                    time.sleep(10 * intento)
+                    continue
+                if resp.status_code >= 400:
+                    LOG.warning("HTTP %s en %s", resp.status_code, url)
+                    return None
+                resp.encoding = resp.encoding or "utf-8"
+                time.sleep(config.HTML_DELAY)
+                return BeautifulSoup(resp.text, "html.parser")
+            except requests.RequestException as exc:
+                LOG.warning("Fallo de red en %s (intento %d/%d): %s", url, intento, config.MAX_RETRIES, exc)
+                if intento < config.MAX_RETRIES:
+                    time.sleep(3 * intento)
+        return None
+
     # ── normalización de campos ───────────────────────────────────
 
     def _tipo_desde_actividad(self, tipo_url: str, nombre: str, descripcion: str) -> str:
@@ -391,49 +434,89 @@ class EventosScraper:
         return mejor
 
     def _resolver_coords(
-        self, lugar: str, distrito: str | None
+        self, lugar: str, distrito: str | None, municipio: str | None = None,
+        preferir_geocoding: bool = False
     ) -> tuple[float, float, bool]:
-        """Devuelve (lat, lng, aprox)."""
+        """Devuelve (lat, lng, aprox).
+
+        `distrito` es la zona (distrito de Madrid o municipio) que se usa como
+        respaldo; `municipio` da contexto a la geocodificación externa.
+        """
         lugar_norm = (lugar or "").lower().strip()
 
-        # 1) Venue conocido (coincidencia más larga primero)
-        for venue in sorted(config.KNOWN_VENUES, key=len, reverse=True):
-            if venue in lugar_norm:
-                c = config.KNOWN_VENUES[venue]
-                return c["lat"], c["lng"], False
+        # 1) Venue conocido (coincidencia más larga primero). El listado es de
+        #    Madrid capital: aplicarlo a un evento de Getafe mandaba "Plaza de
+        #    España" a la de Madrid.
+        es_madrid_capital = (municipio or "madrid").strip().lower() == "madrid"
+        if es_madrid_capital:
+            for venue in sorted(config.KNOWN_VENUES, key=len, reverse=True):
+                if venue in lugar_norm:
+                    c = config.KNOWN_VENUES[venue]
+                    return c["lat"], c["lng"], False
 
         # 2) Municipio conocido (se excluye "madrid": es demasiado genérico y
         #    apilaría cientos de eventos en el centro; para Madrid capital se
         #    usa el centro del distrito, que es muchísimo más útil).
-        for municipio in sorted(config.MUNICIPIOS, key=len, reverse=True):
-            if municipio == "madrid" or len(municipio) < 5:
+        #    (ojo: la variable del bucle NO puede llamarse `municipio`, o tapa
+        #    el parámetro y las geocodificaciones acaban consultando otro
+        #    término municipal, p. ej. Parla en vez de Móstoles.)
+        for municipio_clave in sorted(config.MUNICIPIOS, key=len, reverse=True):
+            if municipio_clave == "madrid" or len(municipio_clave) < 5:
                 continue
-            if re.search(rf"\b{re.escape(municipio)}\b", lugar_norm):
-                c = config.MUNICIPIOS[municipio]
-                return c["lat"], c["lng"], False
+            if re.search(rf"\b{re.escape(municipio_clave)}\b", lugar_norm):
+                c = config.MUNICIPIOS[municipio_clave]
+                # El nombre del municipio sin más no es una ubicación exacta:
+                # se marca aproximado para que el mapa lo distinga.
+                return c["lat"], c["lng"], True
 
-        # 3) Centro del distrito (aproximado pero útil y sin llamadas externas)
+        # 4) Nominatim con caché (antes del centroide si es un municipio:
+        #    en Madrid capital hay ~900 eventos y el distrito es suficiente,
+        #    pero en un municipio el centroide es demasiado grueso).
+        if preferir_geocoding:
+            coords = self._geocodificar_con_cache(lugar, municipio)
+            if coords:
+                return coords[0], coords[1], False
+
+        # 3) Centro del distrito/municipio (aproximado, sin llamadas externas)
         if distrito and distrito in config.ZONAS:
             c = config.ZONAS[distrito]
             return c["lat"], c["lng"], True
 
-        # 4) Nominatim con caché (último recurso)
-        if self.geocodificar and lugar and lugar_norm not in ("", "madrid"):
-            clave = f"{lugar}|madrid|es"
-            cacheado = self.cache.get(clave)
-            if cacheado is not None:
-                return cacheado[0], cacheado[1], False
-            if clave in self.cache.datos:  # cacheado como fallo
-                return COORD_CENTRO_MADRID[0], COORD_CENTRO_MADRID[1], True
-            if self._nominatim_llamadas < self._nominatim_max:
-                coords = self._nominatim(lugar)
-                self.cache.set(clave, list(coords) if coords else None)
-                if coords:
-                    return coords[0], coords[1], False
+        # 4b) Nominatim con caché (último recurso)
+        coords = self._geocodificar_con_cache(lugar, municipio)
+        if coords:
+            return coords[0], coords[1], False
 
         return COORD_CENTRO_MADRID[0], COORD_CENTRO_MADRID[1], True
 
-    def _nominatim(self, lugar: str) -> tuple[float, float] | None:
+    def _geocodificar_con_cache(self, lugar: str, municipio: str | None = None):
+        """Nominatim con caché versionada. Devuelve (lat, lng) o None."""
+        lugar_norm = (lugar or "").strip().lower()
+        if not self.geocodificar or not lugar_norm or lugar_norm == "madrid":
+            return None
+        # Si el "lugar" es en realidad el nombre del municipio (o uno muy
+        # genérico) geocodificar no aporta nada: devolvería el centro del
+        # municipio como si fuese una dirección exacta.
+        municipio_norm = (municipio or "").strip().lower()
+        if municipio_norm and (
+            lugar_norm == municipio_norm
+            or lugar_norm in GENERICOS_SIN_DIRECCION
+        ):
+            return None
+
+        clave = f"{lugar}|{municipio or 'madrid'}|es"
+        if clave in self.cache.datos:
+            valor = self.cache.get(clave)
+            return tuple(valor) if valor else None
+
+        if self._nominatim_llamadas >= self._nominatim_max:
+            return None
+
+        coords = self._nominatim(lugar, municipio)
+        self.cache.set(clave, list(coords) if coords else None)
+        return coords
+
+    def _nominatim(self, lugar: str, municipio: str | None = None) -> tuple[float, float] | None:
         if self._geolocator is None:
             try:
                 from geopy.geocoders import Nominatim
@@ -443,8 +526,9 @@ class EventosScraper:
                 return None
             self._geolocator = Nominatim(user_agent="eventos-madrid-scraper/2.0")
         self._nominatim_llamadas += 1
+        consulta = f"{lugar}, {municipio}, Comunidad de Madrid, España" if municipio else f"{lugar}, Madrid, España"
         try:
-            loc = self._geolocator.geocode(f"{lugar}, Madrid, España", timeout=10)
+            loc = self._geolocator.geocode(consulta, timeout=10, country_codes="es")
         except Exception as exc:  # geopy lanza varios tipos
             LOG.debug("Nominatim falló para %s: %s", lugar, exc)
             self.stats["geocoding_fallido"] += 1
@@ -452,11 +536,32 @@ class EventosScraper:
         finally:
             time.sleep(config.GEOCODING_DELAY)
         if loc and coords_validas(loc.latitude, loc.longitude):
+            # Nominatim "arregla" consultas: "Avenida de Europa, Pozuelo" puede
+            # devolver la Avenida de Europa de Getafe (20 km más al sur). Se
+            # descarta todo resultado que caiga fuera del municipio pedido.
+            if not self._coords_dentro_municipio(loc.latitude, loc.longitude, municipio):
+                LOG.debug(
+                    "Geocoding descartado '%s': %s,%s cae fuera de %s",
+                    lugar, loc.latitude, loc.longitude, municipio or "Madrid",
+                )
+                self.stats["geocoding_fallido"] += 1
+                return None
             LOG.debug("Geocodificado '%s' -> %s,%s", lugar, loc.latitude, loc.longitude)
             self.stats["geocodificados"] += 1
             return round(loc.latitude, 6), round(loc.longitude, 6)
         self.stats["geocoding_fallido"] += 1
         return None
+
+    @staticmethod
+    def _coords_dentro_municipio(lat: float, lng: float, municipio: str | None) -> bool:
+        """Comprueba que el punto cae cerca del centro del municipio indicado."""
+        nombre = (municipio or "madrid").strip().lower()
+        centro = config.MUNICIPIOS.get(nombre)
+        if not centro:
+            return True
+        # Madrid capital es enorme; el resto son términos de 3-10 km.
+        radio = 30.0 if nombre == "madrid" else 7.5
+        return distancia_km(lat, lng, centro["lat"], centro["lng"]) <= radio
 
     # ── fuente 1: datos.madrid.es ─────────────────────────────────
 
@@ -559,6 +664,7 @@ class EventosScraper:
             "descripcion": descripcion,
             "url": limpiar_texto(item.get("link") or item.get("@id"), 500),
             "fuente": "esmadrid",
+            "municipio": "Madrid",
             "uid": f"esmadrid:{uid}",
         }
         if fin and fin != inicio:
@@ -691,6 +797,7 @@ class EventosScraper:
             "descripcion": descripcion,
             "url": item.get("url", ""),
             "fuente": "ticketmaster",
+            "municipio": "Madrid",
             "uid": f"tm:{item.get('id') or nombre}",
         }
         if precio_desde:
@@ -698,6 +805,185 @@ class EventosScraper:
         hora = parsear_hora(((item.get("dates") or {}).get("start") or {}).get("localTime"))
         if hora:
             evento["hora"] = hora
+        if aprox:
+            evento["coords_aprox"] = True
+        return evento
+
+    # ── fuente 3: agendas municipales (una por ayuntamiento) ──────
+
+    def scrape_municipales(self) -> list[dict]:
+        """Recorre las agendas municipales de la Comunidad de Madrid.
+
+        Cada ayuntamiento es una `Fuente` con su propio parser. Si una web
+        cambia y devuelve 0 eventos, se registra y el resto continúa.
+        """
+        eventos: list[dict] = []
+        for fuente in municipal.FUENTES:
+            try:
+                obtenidos = self._scrape_fuente_municipal(fuente)
+            except Exception as exc:  # una fuente rota no tumba el resto
+                LOG.warning("   ❌ %s: error inesperado (%s)", fuente.municipio, exc)
+                self.stats["errores"] += 1
+                obtenidos = []
+            if obtenidos:
+                self.stats["por_municipio"][fuente.municipio] = len(obtenidos)
+                LOG.info("   🏙️  %-22s %3d eventos", fuente.municipio, len(obtenidos))
+            else:
+                LOG.warning("   ⚠️  %-22s sin eventos (¿cambió la web?)", fuente.municipio)
+            eventos.extend(obtenidos)
+        self.stats["municipales"] = len(eventos)
+        return eventos
+
+    def _scrape_fuente_municipal(self, fuente: municipal.Fuente) -> list[dict]:
+        # Fuentes con API propia (p.ej. Getafe): construyen la lista directamente
+        if fuente.preparar is not None:
+            crudos = fuente.preparar(self) or []
+            return [e for e in (self._normalizar_municipal(c, fuente) for c in crudos) if e]
+
+        crudos: list[dict] = []
+        for n in range(1, max(1, fuente.paginas) + 1):
+            url = municipal.construir_url_pagina(fuente, n)
+            soup = self._get_soup(url)
+            if soup is None:
+                if n == 1:
+                    return []
+                break
+            pagina = fuente.parser(soup, fuente)
+            LOG.debug("      %s página %d: %d eventos", fuente.clave, n, len(pagina))
+            if not pagina:
+                break
+            crudos.extend(pagina)
+            if n > 1 and len(pagina) < 5:  # última página
+                break
+
+        # el lugar puede estar sólo en la ficha de detalle
+        if fuente.detalle:
+            pendientes = [c["url"] for c in crudos if not c.get("lugar") and c.get("url")]
+            lugares = self.detalles_en_paralelo(pendientes[: fuente.max_detalles], fuente.detalle)
+            for crudo in crudos:
+                if not crudo.get("lugar") and crudo.get("url") in lugares:
+                    crudo["lugar"] = lugares[crudo["url"]]
+
+        return [e for e in (self._normalizar_municipal(c, fuente) for c in crudos) if e]
+
+    def detalles_en_paralelo(self, urls: list[str], extractor) -> dict[str, Any]:
+        """Descarga un lote de fichas con concurrencia limitada (cacheando cada
+        resultado). Devuelve {url: resultado}.
+
+        Martillear en serie 100+ fichas tardaba 7 minutos; con 3 hilos baja a
+        menos de dos y sigue siendo respetuoso con el servidor municipal.
+        """
+        resultado: dict[str, Any] = {}
+        pendientes: list[str] = []
+        for url in dict.fromkeys(urls):
+            cacheado = self.venue_cache.get(url)
+            if cacheado is not None:
+                resultado[url] = cacheado
+            elif url not in pendientes:
+                pendientes.append(url)
+
+        disponibles = max(0, self._detalles_max - self._detalles_fetch)
+        pendientes = pendientes[:disponibles]
+        if not pendientes:
+            return resultado
+
+        self._detalles_fetch += len(pendientes)
+
+        def tarea(u: str):
+            soup = self._get_soup(u)
+            return u, (extractor(soup) if soup is not None else None)
+
+        with ThreadPoolExecutor(max_workers=config.HTML_WORKERS) as pool:
+            for url, valor in pool.map(tarea, pendientes):
+                self.venue_cache.set(url, valor)
+                resultado[url] = valor
+        return resultado
+
+    def detalle_cacheado(self, url: str, extractor) -> Any:
+        """Descarga una ficha UNA vez y guarda el resultado en `venue_cache.json`."""
+        cacheado = self.venue_cache.get(url)
+        if cacheado is not None:
+            return cacheado or None
+        if self._detalles_fetch >= self._detalles_max:
+            return None
+        self._detalles_fetch += 1
+        soup = self._get_soup(url)
+        valor = extractor(soup) if soup is not None else None
+        self.venue_cache.set(url, valor)
+        return valor
+
+    def _lugar_desde_detalle(self, fuente: municipal.Fuente, url: str) -> str | None:
+        if not fuente.detalle:
+            return None
+        return self.detalle_cacheado(url, fuente.detalle)
+
+    def _normalizar_municipal(self, crudo: dict, fuente: municipal.Fuente) -> dict | None:
+        nombre = limpiar_texto(crudo.get("nombre"), 160)
+        fecha = crudo.get("fecha")
+        fin = crudo.get("fecha_fin") or fecha
+        if len(nombre) < 3 or not fecha:
+            self.stats["descartados_incompletos"] += 1
+            return None
+        if (fin or fecha) < self.hoy.isoformat():
+            self.stats["descartados_fecha"] += 1
+            return None
+        if fecha > self.horizonte.isoformat():
+            self.stats["descartados_fecha"] += 1
+            return None
+
+        lugar = limpiar_texto(crudo.get("lugar"), 120) or fuente.municipio
+        direccion = limpiar_texto(crudo.get("direccion"), 120)
+
+        # Coordenadas: venue conocido -> geocodificación (con caché) -> centro
+        # del municipio marcado como aproximado.
+        consulta = f"{lugar} {direccion}".strip()
+        lat, lng, aprox = self._resolver_coords(
+            consulta, fuente.municipio, fuente.municipio, preferir_geocoding=True
+        )
+        if aprox:
+            self.stats["coords_aprox"] += 1
+
+        descripcion = limpiar_texto(crudo.get("descripcion"), 400)
+        categoria = crudo.get("categoria_fuente") or ""
+        tipo = self._tipo_por_keywords(f"{nombre} {categoria}", f"{descripcion} {categoria}")
+
+        precio = "gratis"
+        if re.search(r"\b(entrada|precio|taquilla|euros?|€)\b", descripcion, re.I):
+            precio = "pago"
+
+        evento = {
+            "nombre": nombre,
+            "fecha": fecha,
+            "tipo": tipo,
+            "lat": lat,
+            "lng": lng,
+            "lugar": lugar,
+            "zona": fuente.municipio,
+            "municipio": fuente.municipio,
+            "precio": precio,
+            "descripcion": descripcion,
+            "url": crudo.get("url") or fuente.url,
+            "fuente": f"municipal:{fuente.clave}",
+            "uid": "municipal:{0}:{1}".format(
+                fuente.clave,
+                (crudo.get("url") or (nombre + fecha)),
+            )[:400],
+        }
+        if fin and fin != fecha:
+            evento["fecha_fin"] = fin
+        hora = parsear_hora(crudo.get("hora"))
+        if hora:
+            evento["hora"] = hora
+        if crudo.get("hora") is None:
+            m = re.search(r"\b(\d{1,2})[:.h](\d{2})\s*h?", descripcion)
+            if m and parsear_hora(f"{m.group(1)}:{m.group(2)}"):
+                evento["hora"] = parsear_hora(f"{m.group(1)}:{m.group(2)}")
+        if fecha < self.hoy.isoformat() <= (fin or fecha):
+            evento["en_curso"] = True
+        if direccion:
+            evento["direccion"] = direccion
+        if crudo.get("imagen"):
+            evento["imagen"] = crudo["imagen"]
         if aprox:
             evento["coords_aprox"] = True
         return evento
@@ -813,9 +1099,12 @@ class EventosScraper:
     # ── salida ────────────────────────────────────────────────────
 
     def _resumen_stats(self, eventos: list[dict]) -> dict:
+        from collections import Counter
+
         por_tipo: dict[str, int] = {}
         por_zona: dict[str, int] = {}
         por_fuente: dict[str, int] = {}
+        contador_municipios: Counter = Counter(e.get("municipio") for e in eventos if e.get("municipio"))
         for e in eventos:
             por_tipo[e.get("tipo", "?")] = por_tipo.get(e.get("tipo", "?"), 0) + 1
             por_zona[e.get("zona", "?")] = por_zona.get(e.get("zona", "?"), 0) + 1
@@ -829,6 +1118,7 @@ class EventosScraper:
             "por_tipo": dict(sorted(por_tipo.items(), key=lambda kv: -kv[1])),
             "por_zona": dict(sorted(por_zona.items(), key=lambda kv: -kv[1])),
             "por_fuente": dict(sorted(por_fuente.items(), key=lambda kv: -kv[1])),
+            "por_municipio": dict(contador_municipios.most_common()),
             "sin_coordenadas_exactas": sum(1 for e in eventos if e.get("coords_aprox")),
             "hoy": sum(1 for e in eventos if e.get("fecha") == hoy),
             "proximos_7_dias": sum(1 for e in eventos if hoy <= e.get("fecha", "") <= en_7),
@@ -864,6 +1154,7 @@ class EventosScraper:
             encoding="utf-8",
         )
         self.cache.guardar()
+        self.venue_cache.guardar()
         LOG.info("Guardados %d eventos → %s", total, eventos_path)
         LOG.info("Metadatos → %s", stats_path)
         return True
@@ -882,6 +1173,7 @@ class EventosScraper:
         for nombre, funcion in (
             ("esmadrid", self.scrape_esmadrid),
             ("ticketmaster", self.scrape_ticketmaster),
+            ("municipales", self.scrape_municipales),
         ):
             try:
                 obtenidos = funcion()
@@ -907,6 +1199,12 @@ class EventosScraper:
         LOG.info("Resultado: %d eventos · %d nuevos · %d actualizados · %d recuperados",
                  len(total), self.stats["nuevos"], self.stats["actualizados"],
                  self.stats["recuperados"])
+        municipales_final = Counter(
+            e.get("municipio") for e in total if str(e.get("fuente", "")).startswith("municipal:")
+        )
+        if municipales_final:
+            LOG.info("Agendas municipales (tras deduplicar): %s",
+                     " · ".join(f"{k} {v}" for k, v in sorted(municipales_final.items())))
         LOG.info("Ubicación aproximada: %d · sin geocodificar: %d · zombis fuera: %d",
                  sum(1 for e in total if e.get("coords_aprox")),
                  self.stats["geocoding_fallido"], self.stats["zombis_eliminados"])

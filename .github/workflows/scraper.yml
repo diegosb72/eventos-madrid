@@ -29,7 +29,9 @@ concurrency:
 jobs:
   scraper:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # El scrape completo con las 6 agendas municipales ronda los 4-7 min
+    # (Getafe descarga fichas detalladas); 25 min da margen sin colgarse.
+    timeout-minutes: 25
     permissions:
       contents: write
 
@@ -94,6 +96,11 @@ jobs:
 
           print(f"eventos={len(eventos)} stats.total={stats['total']}")
           print('por tipo:', stats['por_tipo'])
+          municipales = stats.get('municipales', 0)
+          print(f'municipales={municipales} {stats.get("por_municipio")}')
+          if not municipales:
+              print('⚠️  ninguna agenda municipal devolvió eventos (¿cambio de HTML?)')
+
           if problemas:
               print('❌', '; '.join(problemas)); sys.exit(1)
           print('✅ JSON válido')
@@ -103,7 +110,7 @@ jobs:
         run: |
           git config --local user.email "scraper@eventosmadrid.com"
           git config --local user.name "EventosMadrid Bot"
-          git add data/eventos.json data/stats.json scraper/geocode_cache.json
+          git add data/eventos.json data/stats.json scraper/geocode_cache.json scraper/venue_cache.json
           if git diff --staged --quiet; then
             echo "ℹ️ Sin cambios en los datos"
             exit 0

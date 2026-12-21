@@ -50,7 +50,7 @@ let routePolyline = null;
 let routeMarkers = [];
 
 // ===== MAPA: estado propio =====
-let mostrarSinUbicacion = false;   // eventos con coords aproximadas al distrito
+let mostrarSinUbicacion = true;   // eventos con coords aproximadas al distrito
 let mapaAjustado = false;          // fitBounds sólo la primera vez
 let dataStats = null;              // data/stats.json (frescura de los datos)
 let tileErrores = 0;
@@ -709,9 +709,12 @@ function actualizarVisibilidadLugares() {
 // ===== ENCUADRE INTELIGENTE =====
 function ajustarVistaAMarcadores(events) {
     if (mapaAjustado || !events || !events.length) return;
-    const coords = events
-        .filter(e => !e.coords_aprox && isFinite(e.lat) && isFinite(e.lng))
-        .map(e => [e.lat, e.lng]);
+    // Preferimos las coordenadas exactas, pero si el filtro deja un municipio
+    // cuyos eventos son casi todos aproximados (Móstoles, Aranjuez…) sin esto
+    // el mapa no se movería y el usuario vería "0 eventos" fuera de pantalla.
+    const validas = events.filter(e => isFinite(e.lat) && isFinite(e.lng));
+    let coords = validas.filter(e => !e.coords_aprox).map(e => [e.lat, e.lng]);
+    if (coords.length < 2) coords = validas.map(e => [e.lat, e.lng]);
     if (coords.length < 2) return;
 
     // Recortamos al percentil 5-95 para que 4 eventos en Aranjuez o
@@ -1642,6 +1645,10 @@ function applyFiltersImmediate() {
     currentFilteredEvents = filtered;
     currentFilteredLugares = filteredLugares;
     currentPage = 0;
+
+    // Al cambiar de filtro (zona, búsqueda, fechas…) volvemos a encuadrar el
+    // mapa sobre los resultados; si no, seguiría mirando al sitio anterior.
+    mapaAjustado = false;
 
     displayEvents(filtered);
     displayLugares(filteredLugares);

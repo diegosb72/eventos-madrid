@@ -78,7 +78,7 @@ pip install -r requirements.txt
 python scraper.py             # actualiza data/eventos.json + data/stats.json
 python scraper.py --dry-run   # no escribe nada
 python scraper.py --limit 40  # muestra rápida
-python -m pytest -q           # 19 tests offline
+python -m pytest -q           # 33 tests offline (incluye las agendas municipales)
 ```
 
 **Fuentes**
@@ -86,15 +86,38 @@ python -m pytest -q           # 19 tests offline
 - `datos.madrid.es` — agenda cultural del Ayuntamiento (JSON-LD, ~1.000 registros
   de los que ~920 están vigentes). No requiere clave.
 - Ticketmaster Discovery API — opcional, sólo si existe el secret
-  `TICKETMASTER_KEY`.
+  `TICKETMASTER_KEY`; aporta salas de toda la Comunidad (~110 eventos).
+- **Agendas municipales** (`scraper/sources_municipales.py`) — scraping HTML de
+  seis ayuntamientos de la Comunidad de Madrid, sin claves:
+
+  | Municipio | Web | Eventos |
+  |---|---|---|
+  | Móstoles | mostoles.es | ~70 |
+  | Pozuelo de Alarcón | pozuelodealarcon.org | ~70 |
+  | Getafe | cultura.getafe.es (WP REST + fichas) | ~35 |
+  | Leganés | leganes.org | ~28 |
+  | Rivas Vaciamadrid | rivasciudad.es | ~23 |
+  | Aranjuez | aranjuez.es | ~8 |
+
+  Cada fuente es independiente: si una cambia el HTML y devuelve 0 eventos, se
+  registra en `stats.json` y el resto del run sigue adelante.
+  Para añadir un municipio basta con escribir un `parse_*` que devuelva dicts
+  con `nombre`, `fecha` (ISO), `url`, `lugar`, `descripcion`, `hora`,
+  `fecha_fin`, `categoria_fuente` y registrarlo en `FUENTES` (con `paginas` y,
+  si hace falta, `detalle` para abrir la ficha y sacar el lugar real).
 
 **Qué hace bien el scraper v2**
 
 - **Coordenadas**: usa las del feed; si faltan, resuelve por *venue* conocido,
-  municipio o centro del distrito (marcando `coords_aprox: true`), y sólo como
-  último recurso Nominatim, con caché versionada (`scraper/geocode_cache.json`).
-- **Zona**: sale del distrito oficial (21 distritos) y se mapea a los nombres que
-  espera el frontend. Nada de geocodificar para adivinar la zona.
+  luego Nominatim (con caché versionada en `scraper/geocode_cache.json`) y, si
+  no hay nada fiable, el centro del distrito/municipio marcando
+  `coords_aprox: true`. Los resultados de Nominatim que caen fuera del término
+  municipal pedido se descartan (evita que "Avenida de Europa, Pozuelo" acabe
+  geocodificada en Getafe).
+- **Zona**: sale del distrito oficial (21 distritos) o del municipio (40
+  municipios de la Comunidad, con `MUNICIPIOS`/`ZONAS` en `config.py`) y se
+  mapea a los nombres que espera el frontend. Nada de geocodificar para
+  adivinar la zona. El campo `municipio` distingue Madrid capital del resto.
 - **IDs estables**: `id` determinista a partir del `uid` de origen, así los
   favoritos y los enlaces compartidos sobreviven a cada actualización.
 - **Deduplicación** por `uid` y por `nombre + fecha` (antes se deduplicaba sólo
@@ -112,7 +135,9 @@ python -m pytest -q           # 19 tests offline
 
 **Automatización** — `.github/workflows/scraper.yml` corre lunes y jueves a las
 06:00 UTC: tests → scraper → validación del JSON → commit y push de
-`data/eventos.json`, `data/stats.json` y la caché de geocoding.
+`data/eventos.json`, `data/stats.json` y las dos cachés
+(`scraper/geocode_cache.json` de Nominatim y `scraper/venue_cache.json` de
+fichas de eventos), para que cada ejecución no vuelva a descargarlas.
 
 ## Stack tecnologico
 

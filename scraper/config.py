@@ -28,10 +28,24 @@ HEADERS = {
     'Accept-Language': 'es-ES,es;q=0.9,en;q=0.5',
 }
 
+# Cabeceras "de navegador" para las agendas municipales (algunos WAF
+# rechazan user-agents que no parecen un navegador)
+HTML_HEADERS = {
+    'User-Agent': ('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                   '(KHTML, like Gecko) Chrome/120.0 Safari/537.36'),
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'es-ES,es;q=0.9',
+}
+
 # Rate limiting
 REQUEST_TIMEOUT = 20
 DELAY_BETWEEN_REQUESTS = 0.5
 MAX_RETRIES = 3
+
+# Agendas municipales: muchas fichas de detalle, así que vamos más rápido
+# (pero con concurrencia limitada, ver scraper.HTML_WORKERS).
+HTML_DELAY = 0.15
+HTML_WORKERS = 3
 
 # ──────────────────────────────────────────────────────────────
 # GEOCODIFICACIÓN
@@ -39,6 +53,7 @@ MAX_RETRIES = 3
 GEOCODING_ENABLED = True     # Nominatim sólo como último recurso
 GEOCODING_DELAY = 1.1        # política de uso de Nominatim: 1 req/s
 GEOCODE_CACHE_PATH = 'geocode_cache.json'   # se versiona en el repo
+VENUE_CACHE_PATH = 'venue_cache.json'       # lugares leídos de fichas de detalle
 
 # ──────────────────────────────────────────────────────────────
 # RUTAS / SALIDAS

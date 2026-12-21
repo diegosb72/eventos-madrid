@@ -260,7 +260,7 @@ export default {
         'event.until': 'hasta',
         'list.group.ongoing': '⏳ En curso (exposiciones y programas largos)',
         'filters.no_exact_location': '📍 Incluir eventos sin ubicación exacta',
-        'filters.no_exact_location_hint': 'Programas de toda la ciudad que sólo se pueden situar a nivel de distrito.',
+        'filters.no_exact_location_hint': 'Eventos que sólo se pueden situar a nivel de distrito o municipio, con marcador de borde discontinuo.',
         'data.updated_today': 'Datos actualizados hoy',
         'data.updated_days': 'Datos actualizados hace {n} días',
         'data.stale': '⚠️ Los datos tienen más de 10 días: el scraper puede estar caído',
