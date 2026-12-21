@@ -1,24 +1,27 @@
 {
   "name": "eventos-madrid",
   "version": "1.0.0",
-  "description": "<div align=\"center\">",
+  "description": "Agenda cultural y de ocio de Madrid: mapa, listado y calendario con datos abiertos del Ayuntamiento",
   "main": "sw.js",
   "scripts": {
     "dev": "vite",
     "build": "vite build --base=/eventos-madrid/",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "scrape": "cd scraper && python scraper.py",
+    "scrape:dry": "cd scraper && python scraper.py --dry-run",
+    "test:scraper": "cd scraper && python -m pytest -q"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/makaquinhojr/eventos-madrid.git"
+    "url": "git+https://github.com/diegosb72/eventos-madrid.git"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "bugs": {
-    "url": "https://github.com/makaquinhojr/eventos-madrid/issues"
+    "url": "https://github.com/diegosb72/eventos-madrid/issues"
   },
-  "homepage": "https://github.com/makaquinhojr/eventos-madrid#readme",
+  "homepage": "https://diegosb72.github.io/eventos-madrid/",
   "dependencies": {
     "@fortawesome/fontawesome-free": "^7.2.0",
     "chart.js": "^4.5.1",

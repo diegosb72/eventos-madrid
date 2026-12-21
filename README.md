@@ -2,10 +2,26 @@
 
 Plataforma web para descubrir eventos culturales y de ocio en la Comunidad de Madrid, con experiencia optimizada para movil, visualizacion en mapa, listado y calendario, y enfoque en accesibilidad e internacionalizacion.
 
-[![Demo](https://img.shields.io/badge/Demo-Live-success?style=for-the-badge)](https://makaquinhojr.github.io/eventos-madrid/)
+[![Demo](https://img.shields.io/badge/Demo-Live-success?style=for-the-badge)](https://diegosb72.github.io/eventos-madrid/)
 [![Vite](https://img.shields.io/badge/Vite-Frontend-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vitejs.dev/)
-[![PWA](https://img.shields.io/badge/PWA-Ready-7C3AED?style=for-the-badge)](https://makaquinhojr.github.io/eventos-madrid/)
+[![PWA](https://img.shields.io/badge/PWA-Ready-7C3AED?style=for-the-badge)](https://diegosb72.github.io/eventos-madrid/)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
+
+## 🩺 Estado y diagnóstico (diciembre 2026)
+
+Antes de tocar nada, esto es lo que encontré al auditar el proyecto:
+
+| Síntoma | Causa real | Estado |
+| --- | --- | --- |
+| El mapa salía casi vacío (22 chinchetas de 618 eventos) | Los datos llevaban **desde el 13 de julio sin actualizarse**: 596 de 618 eventos estaban caducados | ✅ Corregido: **921 eventos vigentes** |
+| El scraper no actualizaba nada | El workflow **fallaba cada semana desde septiembre** en el step `pip install` porque `pip-audit` detectaba CVEs en `setuptools` y devolvía `exit 1` (el scraper nunca llegaba a ejecutarse). Además GitHub lo marcó `disabled_inactivity` | ✅ Auditoría no bloqueante + workflow reactivado |
+| Chinchetas apiladas en el centro de Madrid | 117 eventos sin coordenadas se enviaban al punto genérico `40.4168, -3.7038` | ✅ El scraper usa coords reales del feed (806/921) y, si no hay, el **centro del distrito** |
+| Los favoritos se rompían cada semana | Los `id` se reasignaban de forma secuencial en cada ejecución | ✅ IDs deterministas y estables |
+
+Detalles del feed que se estaban desaprovechando: `location.latitude/longitude`,
+`address.district` (distrito oficial), `address.area` (barrio y calle),
+`event-location` (sede), `free`/`price` (precio real) y `@type` (categoría).
+La v1 los buscaba anidados dentro de `location`, donde ya no están.
 
 ## Vision
 
@@ -24,7 +40,7 @@ EventosMadrid se posiciona como una iniciativa **startup institucional**: produc
 - **Escalable para producto:** arquitectura modular y preparada para evolucion comercial.
 - **Accesible e inclusiva:** modo oscuro, alto contraste, texto grande y reduccion de animaciones.
 - **Internacional:** sistema i18n con **10 idiomas** y carga modular.
-- **Dato vivo:** eventos **actualizados cada semana**.
+- **Dato vivo:** eventos **actualizados dos veces por semana**.
 
 ## Caracteristicas principales
 
@@ -52,7 +68,51 @@ EventosMadrid se posiciona como una iniciativa **startup institucional**: produc
 - **Internacionalizacion y contenido**
   - Soporte en **10 idiomas**.
   - Arquitectura modular para ampliar idiomas sin penalizar la carga inicial.
-  - Dataset de eventos con **actualizacion semanal**.
+  - Dataset de eventos con **actualizacion dos veces por semana**.
+
+## 🗂️ Datos y scraper
+
+```bash
+cd scraper
+pip install -r requirements.txt
+python scraper.py             # actualiza data/eventos.json + data/stats.json
+python scraper.py --dry-run   # no escribe nada
+python scraper.py --limit 40  # muestra rápida
+python -m pytest -q           # 19 tests offline
+```
+
+**Fuentes**
+
+- `datos.madrid.es` — agenda cultural del Ayuntamiento (JSON-LD, ~1.000 registros
+  de los que ~920 están vigentes). No requiere clave.
+- Ticketmaster Discovery API — opcional, sólo si existe el secret
+  `TICKETMASTER_KEY`.
+
+**Qué hace bien el scraper v2**
+
+- **Coordenadas**: usa las del feed; si faltan, resuelve por *venue* conocido,
+  municipio o centro del distrito (marcando `coords_aprox: true`), y sólo como
+  último recurso Nominatim, con caché versionada (`scraper/geocode_cache.json`).
+- **Zona**: sale del distrito oficial (21 distritos) y se mapea a los nombres que
+  espera el frontend. Nada de geocodificar para adivinar la zona.
+- **IDs estables**: `id` determinista a partir del `uid` de origen, así los
+  favoritos y los enlaces compartidos sobreviven a cada actualización.
+- **Deduplicación** por `uid` y por `nombre + fecha` (antes se deduplicaba sólo
+  por nombre y se perdían repeticiones legítimas).
+- **Datos vivos**: refresca precio, descripción y fechas de los eventos que
+  siguen en la fuente; elimina "eventos zombi" que llevan >30 días sin aparecer.
+- **Salvaguardas**: si una ejecución devuelve menos de 80 eventos o ninguna
+  fuente responde, **no sobrescribe** el JSON (mejor datos viejos que una web
+  vacía). La CI además valida el resultado antes de publicar.
+- **Campos nuevos** en el JSON: `uid`, `hora`, `barrio`, `direccion`,
+  `precio_desde`, `coords_aprox`, `en_curso`, `visto`.
+- `data/stats.json`: metadatos de la última ejecución (totales por tipo/zona,
+  fecha de generación). La web los usa para avisar si los datos tienen más de
+  10 días.
+
+**Automatización** — `.github/workflows/scraper.yml` corre lunes y jueves a las
+06:00 UTC: tests → scraper → validación del JSON → commit y push de
+`data/eventos.json`, `data/stats.json` y la caché de geocoding.
 
 ## Stack tecnologico
 
