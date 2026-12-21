@@ -1,0 +1,63 @@
+{
+  "generated_at": "2026-12-21T13:36:43+00:00",
+  "total": 921,
+  "por_tipo": {
+    "cultural": 531,
+    "fiesta": 156,
+    "infantil": 116,
+    "concierto": 106,
+    "deporte": 10,
+    "gastronomia": 2
+  },
+  "por_zona": {
+    "Arganzuela": 129,
+    "Madrid": 115,
+    "Retiro": 110,
+    "Centro": 99,
+    "Usera": 65,
+    "Hortaleza": 51,
+    "Ciudad Lineal": 38,
+    "Salamanca": 31,
+    "Chamartín": 30,
+    "Latina": 30,
+    "Tetuán": 25,
+    "Villa de Vallecas": 24,
+    "Carabanchel": 24,
+    "Moratalaz": 23,
+    "Villaverde": 23,
+    "Fuencarral": 22,
+    "Chamberí": 22,
+    "Puente de Vallecas": 21,
+    "San Blas": 12,
+    "Vicálvaro": 11,
+    "Barajas": 10,
+    "Moncloa": 4,
+    "Coslada": 1,
+    "Pozuelo": 1
+  },
+  "por_fuente": {
+    "esmadrid": 921
+  },
+  "sin_coordenadas_exactas": 115,
+  "hoy": 21,
+  "proximos_7_dias": 236,
+  "rango": {
+    "desde": "2020-01-01",
+    "hasta": "2040-07-17"
+  },
+  "run": {
+    "esmadrid": 951,
+    "ticketmaster": 0,
+    "descartados_fecha": 79,
+    "descartados_incompletos": 0,
+    "duplicados": 33,
+    "geocodificados": 0,
+    "geocoding_fallido": 0,
+    "coords_aprox": 117,
+    "nuevos": 0,
+    "actualizados": 918,
+    "recuperados": 3,
+    "zombis_eliminados": 0,
+    "errores": 0
+  }
+}

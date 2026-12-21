@@ -254,6 +254,16 @@ export default {
         'badge.from': 'desde',
         
         // ===== ZONAS =====
+        // ── Eventos en curso / ubicación aproximada (2026-12) ──
+        'event.ongoing': 'Evento en curso',
+        'event.approx_location': 'Ubicación aproximada (a nivel de distrito)',
+        'event.until': 'hasta',
+        'list.group.ongoing': '⏳ En curso (exposiciones y programas largos)',
+        'filters.no_exact_location': '📍 Incluir eventos sin ubicación exacta',
+        'filters.no_exact_location_hint': 'Programas de toda la ciudad que sólo se pueden situar a nivel de distrito.',
+        'data.updated_today': 'Datos actualizados hoy',
+        'data.updated_days': 'Datos actualizados hace {n} días',
+        'data.stale': '⚠️ Los datos tienen más de 10 días: el scraper puede estar caído',
         'zone.Madrid': 'Madrid',
         'zone.Centro': 'Centro',
         'zone.Arganzuela': 'Arganzuela',

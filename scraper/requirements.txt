@@ -1,4 +1,10 @@
-requests==2.31.0
-beautifulsoup4==4.12.2
-geopy==2.4.0
-python-dateutil==2.8.2
+# Dependencias del scraper (runtime)
+# Se usan rangos en vez de pins exactos: los pins fijos de la v1 caducaron y
+# rompían la CI con `pip-audit` (setuptools con CVE) sin que nadie lo notara.
+
+requests>=2.32,<3
+geopy>=2.4,<3
+python-dateutil>=2.9,<5
+
+# Nota: beautifulsoup4 ya NO es necesario — la fuente principal es JSON-LD
+# (datos.madrid.es), no HTML.

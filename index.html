@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
     <meta charset="UTF-8">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://unpkg.com https://cdnjs.cloudflare.com; img-src 'self' data: https://unpkg.com https://*.tile.openstreetmap.org; font-src 'self' https://cdnjs.cloudflare.com; connect-src 'self';">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://unpkg.com https://cdnjs.cloudflare.com; img-src 'self' data: https://unpkg.com https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com; font-src 'self' https://cdnjs.cloudflare.com; connect-src 'self' https://*.basemaps.cartocdn.com;">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     
     <!-- PWA -->
@@ -14,14 +14,14 @@
     
     <!-- Meta Tags -->
     <title>EventosMadrid - Descubre eventos en Madrid</title>
-    <meta name="description" content="Más de 1,240 eventos culturales y de ocio en tiempo real en Madrid.">
+    <meta name="description" content="Agenda cultural y de ocio de Madrid: exposiciones, conciertos, teatro, talleres y planes gratis, actualizados dos veces por semana.">
     <meta name="keywords" content="eventos madrid, conciertos madrid, ocio madrid, cultura madrid">
     
     <!-- Open Graph -->
     <meta property="og:title" content="EventosMadrid - Descubre eventos en Madrid">
-    <meta property="og:description" content="Más de 1,240 eventos culturales y de ocio en tiempo real">
+    <meta property="og:description" content="Agenda cultural y de ocio de Madrid actualizada dos veces por semana">
     <meta property="og:type" content="website">
-    <meta property="og:url" content="https://makaquinhojr.github.io/eventos-madrid/">
+    <meta property="og:url" content="https://diegosb72.github.io/eventos-madrid/">
     
     <!-- Leaflet CSS -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
@@ -672,6 +672,19 @@
             </select>
         </div>
 
+        <!-- Ubicación exacta -->
+        <div class="filter-section">
+            <label class="chip" for="filtro-sin-ubicacion">
+                <input type="checkbox" id="filtro-sin-ubicacion">
+                <span class="chip-content" data-i18n="filters.no_exact_location">
+                    📍 Incluir eventos sin ubicación exacta
+                </span>
+            </label>
+            <p class="filter-hint" data-i18n="filters.no_exact_location_hint">
+                Programas de toda la ciudad que sólo se pueden situar a nivel de distrito.
+            </p>
+        </div>
+
         <!-- Limpiar Filtros -->
         <button class="btn-clear" id="btn-clear">
             <i class="fas fa-redo" aria-hidden="true"></i>
@@ -1013,6 +1026,7 @@
         </button>
     </div>
     <div class="panel-content">
+        <p class="data-freshness" id="data-freshness"></p>
         <div class="stats-grid">
             <div class="stat-box">
                 <div class="stat-icon">🎵</div>
