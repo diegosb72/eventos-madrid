@@ -6,5 +6,7 @@ requests>=2.32,<3
 geopy>=2.4,<3
 python-dateutil>=2.9,<5
 
-# Nota: beautifulsoup4 ya NO es necesario — la fuente principal es JSON-LD
-# (datos.madrid.es), no HTML.
+# beautifulsoup4 sí es necesario: las agendas municipales (Móstoles, Getafe,
+# Leganés, Pozuelo, Rivas, Aranjuez) se leen del HTML, no hay JSON.
+# Se usa el parser `html.parser` de la stdlib, así que no hace falta lxml.
+beautifulsoup4>=4.12,<5
