@@ -2709,9 +2709,11 @@
 
 .lugar-marker {
 
-    width: 40px;
+    width: 36px;
 
-    height: 40px;
+    height: 36px;
+
+    font-size: 17px;
 
     border-radius: var(--radius-sm);
 
@@ -5622,3 +5624,102 @@ body.route-mode .custom-marker:hover {
 
 
 
+
+/* ==========================================================
+   MAPA — mejoras 2026-12
+   Cluster propio, marcadores de ubicación aproximada,
+   avisos en el popup y frescura de los datos.
+   ========================================================== */
+
+.cluster-wrapper {
+    background: transparent !important;
+    border: none !important;
+}
+
+.cluster-marker {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: var(--accent, #7C3AED);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    border: 3px solid rgba(255, 255, 255, 0.92);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    transition: transform 0.15s ease;
+}
+
+.cluster-marker:hover { transform: scale(1.08); }
+
+/* Marcador de evento cuya ubicación sólo se conoce a nivel de distrito */
+.custom-marker.marker-aprox {
+    border-style: dashed !important;
+    border-color: rgba(255, 255, 255, 0.85) !important;
+    opacity: 0.78;
+    filter: saturate(0.75);
+}
+
+.popup-aprox,
+.popup-en-curso {
+    font-size: 12px;
+    line-height: 1.35;
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-radius: 8px;
+}
+
+.popup-aprox {
+    background: rgba(217, 119, 6, 0.14);
+    border-left: 3px solid #D97706;
+    color: var(--text-secondary, #6B7280);
+}
+
+.popup-en-curso {
+    background: rgba(37, 99, 235, 0.12);
+    border-left: 3px solid #2563EB;
+    color: var(--text-secondary, #6B7280);
+}
+
+.data-freshness {
+    margin: 0 0 12px;
+    font-size: 12px;
+    color: var(--text-secondary, #6B7280);
+}
+
+.filter-hint {
+    margin: 6px 0 0;
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--text-tertiary, #9CA3AF);
+}
+
+@media (max-width: 640px) {
+    .leaflet-popup-content { width: min(78vw, 300px) !important; }
+}
+
+/* Badge de evento en curso (listado) */
+.event-badge.curso {
+    background: rgba(37, 99, 235, 0.16);
+    color: #2563EB;
+    border: 1px solid rgba(37, 99, 235, 0.35);
+}
+
+/* Contenedor de pills de filtros: no debe ocupar espacio si está vacío
+   (dejaba un rectángulo blanco flotando sobre el mapa en móvil) */
+.active-filters:empty {
+    display: none !important;
+}
+
+/* El control de zoom de Leaflet quedaba medio tapado por la barra de
+   filtros rápidos en móvil. */
+@media (max-width: 640px) {
+    .leaflet-top.leaflet-left {
+        top: 62px;
+    }
+    .leaflet-control-zoom a {
+        width: 34px;
+        height: 34px;
+        line-height: 34px;
+    }
+}

@@ -49,6 +49,15 @@ let selectedRouteEvents = [];
 let routePolyline = null;
 let routeMarkers = [];
 
+// ===== MAPA: estado propio =====
+let mostrarSinUbicacion = false;   // eventos con coords aproximadas al distrito
+let mapaAjustado = false;          // fitBounds sólo la primera vez
+let dataStats = null;              // data/stats.json (frescura de los datos)
+let tileErrores = 0;
+let tilesAlternativos = false;
+const TILE_OSM = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+const TILE_FALLBACK = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
+
 // ===== ICONOS Y COLORES =====
 import DOMPurify from 'https://cdn.jsdelivr.net/npm/dompurify@3.0.9/dist/purify.es.mjs';
 import { icons, colors, lugaresIcons, lugaresColors, ZONAS_COORDS } from './modules/constants.js';
@@ -618,24 +627,116 @@ function procesarUrlEvento() {
 
 // ===== INICIALIZACIÓN DEL MAPA =====
 function initMap() {
-    map = L.map('map').setView([40.4168, -3.7038], 12);
+    map = L.map('map', {
+        zoomSnap: 0.5,
+        zoomDelta: 0.5,
+        minZoom: 9,
+        maxZoom: 19,
+        worldCopyJump: false,
+        preferCanvas: false
+    }).setView([40.4168, -3.7038], 12);
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '© OpenStreetMap'
+    const capaTiles = L.tileLayer(TILE_OSM, {
+        attribution: '© OpenStreetMap',
+        crossOrigin: true,
+        maxNativeZoom: 19
     }).addTo(map);
 
+    // Si el tile server falla (bloqueos de red, DNS, rate-limit) cambiamos a
+    // un proveedor alternativo en caliente en vez de dejar el mapa en gris.
+    capaTiles.on('tileerror', () => {
+        tileErrores += 1;
+        if (tileErrores >= 6 && !tilesAlternativos) {
+            tilesAlternativos = true;
+            console.warn('⚠️ OSM no responde: cambiando a teselas alternativas');
+            map.removeLayer(capaTiles);
+            L.tileLayer(TILE_FALLBACK, {
+                attribution: '© OpenStreetMap · © CARTO',
+                subdomains: 'abcd',
+                maxZoom: 19
+            }).addTo(map);
+        }
+    });
+
+    // En móvil el viewport es pequeño: con el mismo radio, media ciudad se
+    // convierte en un único cluster gigante.
+    const radioCluster = window.matchMedia('(max-width: 640px)').matches ? 52 : 84;
+
+    // Cluster con estilo propio (el azul por defecto de Leaflet desentona)
     markersLayer = L.markerClusterGroup({
         chunkedLoading: true,
-        chunkInterval: 100,
-        maxClusterRadius: 60,
+        chunkInterval: 120,
+        chunkDelay: 30,
+        maxClusterRadius: radioCluster,
+        disableClusteringAtZoom: 17,
         spiderfyOnMaxZoom: true,
+        spiderfyDistanceMultiplier: 1.6,
         showCoverageOnHover: false,
         zoomToBoundsOnClick: true,
         animate: true,
         animateAddingMarkers: false,
+        iconCreateFunction: cluster => {
+            const n = cluster.getChildCount();
+            const tamano = n < 10 ? 34 : n < 100 ? 40 : 48;
+            return L.divIcon({
+                html: `<div class="cluster-marker" style="width:${tamano}px;height:${tamano}px;">
+                           <span>${n}</span>
+                       </div>`,
+                className: 'cluster-wrapper',
+                iconSize: [tamano, tamano],
+                iconAnchor: [tamano / 2, tamano / 2]
+            });
+        }
     }).addTo(map);
 
     lugaresLayer = L.layerGroup().addTo(map);
+
+    // Las ~20 chinchetas de "Lugares" (museos, teatros, mercados) se apilan
+    // en el centro a zoom bajo y tapan los eventos: sólo desde zoom 14.
+    map.on('zoomend', actualizarVisibilidadLugares);
+}
+
+function actualizarVisibilidadLugares() {
+    if (!map || !lugaresLayer) return;
+    const visible = mostrarLugares && map.getZoom() >= 14;
+    if (visible && !map.hasLayer(lugaresLayer)) {
+        lugaresLayer.addTo(map);
+    } else if (!visible && map.hasLayer(lugaresLayer)) {
+        map.removeLayer(lugaresLayer);
+    }
+}
+
+// ===== ENCUADRE INTELIGENTE =====
+function ajustarVistaAMarcadores(events) {
+    if (mapaAjustado || !events || !events.length) return;
+    const coords = events
+        .filter(e => !e.coords_aprox && isFinite(e.lat) && isFinite(e.lng))
+        .map(e => [e.lat, e.lng]);
+    if (coords.length < 2) return;
+
+    // Recortamos al percentil 5-95 para que 4 eventos en Aranjuez o
+    // Torrelodones no alejen el zoom hasta la Comunidad entera.
+    const percentil = (valores, p) => {
+        const orden = [...valores].sort((a, b) => a - b);
+        return orden[Math.min(orden.length - 1, Math.floor(orden.length * p))];
+    };
+    const lats = coords.map(c => c[0]);
+    const lngs = coords.map(c => c[1]);
+    const bounds = [
+        [percentil(lats, 0.05), percentil(lngs, 0.05)],
+        [percentil(lats, 0.95), percentil(lngs, 0.95)]
+    ];
+
+    try {
+        mapaAjustado = true;
+        map.fitBounds(L.latLngBounds(bounds).pad(0.05), {
+            padding: [30, 30],
+            maxZoom: 13,
+            animate: false
+        });
+    } catch (e) {
+        console.warn('No se pudo ajustar la vista del mapa', e);
+    }
 }
 
 // ===== CARGA DE EVENTOS =====
@@ -649,14 +750,27 @@ async function loadEvents() {
         const events = await eventosRes.json();
         const lugares = await lugaresRes.json();
 
+        cargarStats();
+
         const today = new Date();
         today.setHours(0, 0, 0, 0);
 
+        // Orden: primero lo que empieza (o está en curso) hoy o más adelante,
+        // y después las exposiciones/programas de larga duración que ya
+        // empezaron hace meses (antes inundaban la cabecera de la lista).
         allEvents = events.filter(e => {
             if (!e.nombre || e.nombre.trim() === '') return false;
             const eventDate = new Date(e.fecha_fin || e.fecha);
             return eventDate >= today;
-        }).sort((a, b) => new Date(a.fecha) - new Date(b.fecha));
+        }).sort((a, b) => {
+            const aCurso = a.en_curso ? 1 : 0;
+            const bCurso = b.en_curso ? 1 : 0;
+            if (aCurso !== bCurso) return aCurso - bCurso;
+            if (aCurso === 1) {
+                return new Date(a.fecha_fin || a.fecha) - new Date(b.fecha_fin || b.fecha);
+            }
+            return new Date(a.fecha) - new Date(b.fecha);
+        });
 
         allLugares = lugares;
 
@@ -686,39 +800,88 @@ async function loadEvents() {
     }
 }
 
+// ===== FRESCURA DE LOS DATOS (data/stats.json) =====
+async function cargarStats() {
+    try {
+        const res = await fetch('data/stats.json', { cache: 'no-store' });
+        if (!res.ok) return;
+        dataStats = await res.json();
+        mostrarFrescura();
+    } catch (e) {
+        // stats.json es opcional: si no está, la app funciona igual
+        console.info('Sin data/stats.json (metadatos de actualización)');
+    }
+}
+
+function mostrarFrescura() {
+    if (!dataStats || !dataStats.generated_at) return;
+    const fecha = new Date(dataStats.generated_at);
+    if (isNaN(fecha)) return;
+
+    const dias = Math.floor((Date.now() - fecha.getTime()) / 86400000);
+    const texto = dias <= 0
+        ? i18n.t('data.updated_today')
+        : i18n.t('data.updated_days', { n: dias });
+
+    const el = document.getElementById('data-freshness');
+    if (el) el.textContent = `🕒 ${texto}`;
+
+    const contador = document.getElementById('event-count');
+    if (contador) contador.setAttribute('title', texto);
+
+    if (dias >= 10) {
+        setTimeout(() => mostrarToast(i18n.t('data.stale')), 2500);
+    }
+}
+
 // ===== DISPLAY EVENTOS (MAPA) =====
 function displayEvents(events) {
     markersLayer.clearLayers();
 
-    events.forEach(event => {
+    // Los eventos sin ubicación exacta (centro del distrito / ciudad) se
+    // apilan en el mismo punto y ensucian el mapa. Se muestran sólo si el
+    // usuario lo pide desde Filtros; en lista y calendario siempre están.
+    const eventosMapa = mostrarSinUbicacion
+        ? events
+        : events.filter(e => !e.coords_aprox);
+
+    const esMovil = window.matchMedia('(max-width: 640px)').matches;
+    const tamano = esMovil ? 30 : 36;
+    const radio = tamano / 2;
+
+    eventosMapa.forEach(event => {
         const color = colors[event.tipo] || '#6B7280';
         const emoji = icons[event.tipo] || '📍';
+        const aprox = !!event.coords_aprox;
+        const nombreSeguroAttr = DOMPurify.sanitize(String(event.nombre || ''), { ALLOWED_TAGS: [] })
+            .replace(/"/g, '&quot;');
 
         const icon = L.divIcon({
             html: `
-                <div class="custom-marker" 
-                     role="button" 
-                     tabindex="0" 
-                     aria-label="${event.nombre}"
+                <div class="custom-marker${aprox ? ' marker-aprox' : ''}"
+                     role="button"
+                     tabindex="0"
+                     aria-label="${nombreSeguroAttr}"
+                     title="${nombreSeguroAttr}"
                      style="
                     background: ${color};
-                    width: 40px;
-                    height: 40px;
+                    width: ${tamano}px;
+                    height: ${tamano}px;
                     border-radius: 50%;
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    font-size: 20px;
-                    border: 3px solid white;
+                    font-size: ${Math.round(tamano * 0.52)}px;
+                    border: ${esMovil ? 2 : 3}px solid white;
                     box-shadow: 0 3px 10px rgba(0,0,0,0.3);
                     cursor: pointer;
                     transform: translate(-50%, -50%);
                 ">${emoji}</div>
             `,
             className: '',
-            iconSize: [40, 40],
-            iconAnchor: [20, 20],
-            popupAnchor: [0, -20]
+            iconSize: [tamano, tamano],
+            iconAnchor: [radio, radio],
+            popupAnchor: [0, -radio]
         });
 
         const marker = L.marker([event.lat, event.lng], { 
@@ -758,12 +921,26 @@ function displayEvents(events) {
         const safeLugar = DOMPurify.sanitize(event.lugar);
         const safeZona = DOMPurify.sanitize(i18n.t('zone.' + zona, zona));
 
+        const horaHTML = event.hora ? ` · ${event.hora}` : '';
+        const enCursoHTML = event.en_curso
+            ? `<p class="popup-en-curso"><strong>⏳</strong> ${i18n.t('event.ongoing')}</p>`
+            : '';
+        const aproxHTML = event.coords_aprox
+            ? `<p class="popup-aprox"><strong>⚠️</strong> ${i18n.t('event.approx_location')}</p>`
+            : '';
+        const barrioHTML = (!event.coords_aprox && event.barrio)
+            ? `<p><strong>🏘️</strong> ${DOMPurify.sanitize(event.barrio)}</p>`
+            : '';
+
         marker.bindPopup(`
             <div class="popup-evento">
                 <h3>${safeNombre}</h3>
-                <p><strong>📅</strong> ${dateText}</p>
+                <p><strong>📅</strong> ${dateText}${horaHTML}</p>
                 <p><strong>📍</strong> ${safeLugar}</p>
                 <p><strong>🗺️</strong> ${safeZona}</p>
+                ${barrioHTML}
+                ${enCursoHTML}
+                ${aproxHTML}
                 <p><strong>💰</strong> ${
                     event.precio === 'gratis'
                         ? `<strong style="color:#30D158;">${i18n.t('badge.free')}</strong>`
@@ -787,6 +964,7 @@ function displayEvents(events) {
     });
 
     currentFilteredEvents = events;
+    ajustarVistaAMarcadores(eventosMapa);
 
     if (currentView === 'list') {
         renderListView(events);
@@ -803,6 +981,7 @@ function displayLugares(lugares) {
     lugaresLayer.clearLayers();
 
     if (!mostrarLugares) return;
+    actualizarVisibilidadLugares();
 
     lugares.forEach(lugar => {
         const color = lugaresColors[lugar.categoria] || '#6B7280';
@@ -995,8 +1174,17 @@ function renderListView(events) {
 
     const sortedEvents = [...events].sort((a, b) => {
         switch (currentSort) {
-            case 'date':
+            case 'date': {
+                // Los eventos ya empezados (exposiciones largas) van después
+                // de los que empiezan hoy o más adelante.
+                const aCurso = a.en_curso ? 1 : 0;
+                const bCurso = b.en_curso ? 1 : 0;
+                if (aCurso !== bCurso) return aCurso - bCurso;
+                if (aCurso === 1) {
+                    return new Date(a.fecha_fin || a.fecha) - new Date(b.fecha_fin || b.fecha);
+                }
                 return new Date(a.fecha) - new Date(b.fecha);
+            }
             case 'name':
                 return a.nombre.localeCompare(b.nombre);
             case 'type':
@@ -1021,14 +1209,17 @@ function renderListView(events) {
         'Hoy': [],
         'Mañana': [],
         'Esta semana': [],
-        'Más adelante': []
+        'Más adelante': [],
+        'En curso': []
     };
 
     sortedEvents.forEach(evento => {
         const fechaEvento = new Date(evento.fecha);
         fechaEvento.setHours(0, 0, 0, 0);
 
-        if (fechaEvento.getTime() === hoy.getTime()) {
+        if (evento.en_curso) {
+            grupos['En curso'].push(evento);
+        } else if (fechaEvento.getTime() === hoy.getTime()) {
             grupos['Hoy'].push(evento);
         } else if (fechaEvento.getTime() === manana.getTime()) {
             grupos['Mañana'].push(evento);
@@ -1052,7 +1243,8 @@ function renderListView(events) {
                 'Hoy': t('list.group.today'),
                 'Mañana': t('list.group.tomorrow'),
                 'Esta semana': t('list.group.this_week'),
-                'Más adelante': t('list.group.later')
+                'Más adelante': t('list.group.later'),
+                'En curso': t('list.group.ongoing')
             }[grupo] || grupo;
 
             return `
@@ -1088,7 +1280,8 @@ function renderEventCard(evento) {
     const esMañana = fechaEvento.toDateString() === new Date(hoy.getTime() + 86400000).toDateString();
 
     let proximidadBadge = '';
-    if (esHoy) proximidadBadge = `<span class="event-badge hoy">🔥 ${i18n.t('badge.today')}</span>`;
+    if (evento.en_curso) proximidadBadge = `<span class="event-badge curso">⏳ ${i18n.t('event.ongoing')}</span>`;
+    else if (esHoy) proximidadBadge = `<span class="event-badge hoy">🔥 ${i18n.t('badge.today')}</span>`;
     else if (esMañana) proximidadBadge = `<span class="event-badge hoy">⚡ ${i18n.t('badge.tomorrow')}</span>`;
 
     const precioBadge = evento.precio === 'gratis'
@@ -1098,9 +1291,11 @@ function renderEventCard(evento) {
     const zona = getZonaEvento(evento);
     const zonaBadge = `<span class="event-badge zona">📍 ${i18n.t('zone.' + zona, zona)}</span>`;
 
-    const fechaTexto = evento.fecha_fin
-        ? `${formatDate(evento.fecha)} - ${formatDate(evento.fecha_fin)}`
-        : formatDate(evento.fecha);
+    const fechaTexto = evento.en_curso
+        ? `⏳ ${i18n.t('event.ongoing')} · ${i18n.t('event.until')} ${formatDate(evento.fecha_fin || evento.fecha)}`
+        : evento.fecha_fin
+            ? `${formatDate(evento.fecha)} - ${formatDate(evento.fecha_fin)}`
+            : formatDate(evento.fecha);
 
     const distanciaItem = userLocation ? `
         <div class="event-meta-item distancia">
@@ -3602,6 +3797,17 @@ document.addEventListener('DOMContentLoaded', () => {
     const filtroZona = document.getElementById('filtro-zona');
     if (filtroZona) filtroZona.addEventListener('change', applyFilters);
 
+    // Eventos sin ubicación exacta (centro del distrito): sólo afectan al mapa
+    const filtroSinUbicacion = document.getElementById('filtro-sin-ubicacion');
+    if (filtroSinUbicacion) {
+        mostrarSinUbicacion = filtroSinUbicacion.checked;
+        filtroSinUbicacion.addEventListener('change', () => {
+            mostrarSinUbicacion = filtroSinUbicacion.checked;
+            mapaAjustado = true;
+            displayEvents(currentFilteredEvents.length ? currentFilteredEvents : allEvents);
+        });
+    }
+
     document.querySelectorAll('.chip input').forEach(cb => {
         cb.addEventListener('change', applyFilters);
     });
@@ -3627,7 +3833,8 @@ window.addEventListener('languageChanged', () => {
 
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/eventos-madrid/sw.js')
+        // Ruta relativa: funciona en GitHub Pages (/eventos-madrid/) y en local
+        navigator.serviceWorker.register(new URL('sw.js', document.baseURI).href)
             .then(reg => console.log('✅ SW registrado:', reg.scope))
             .catch(err => console.log('❌ SW error:', err));
     });
@@ -3650,4 +3857,5 @@ window.shareViaWhatsApp = shareViaWhatsApp;
 window.copyRouteText = copyRouteText;
 window.downloadRouteJSON = downloadRouteJSON;
 window.verEnMapaFromFavorites = verEnMapaFromFavorites;
+window.cargarStats = cargarStats;
 window.planRouteFromFavorites = planRouteFromFavorites;

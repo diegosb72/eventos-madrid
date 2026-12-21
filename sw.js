@@ -1,5 +1,5 @@
 // sw.js completo y corregido
-const CACHE_VERSION = 'v3'; // ← súbelo manualmente solo cuando cambies
+const CACHE_VERSION = 'v4'; // ← súbelo manualmente solo cuando cambies
                              //    CSS/JS/HTML (archivos estáticos)
 
 const CACHE_NAME    = `eventos-madrid-${CACHE_VERSION}`;
@@ -99,7 +99,7 @@ self.addEventListener('fetch', evento => {
     // ─────────────────────────────────────────────────────
     // No lo cacheamos nunca. Siempre va a la red.
     // Solo si la red falla usamos la caché como fallback offline.
-    if (url.includes('/data/eventos.json')) {
+    if (url.includes('/data/eventos.json') || url.includes('/data/stats.json')) {
         evento.respondWith(estrategiaNetworkFirstSinCache(request));
         return;
     }
