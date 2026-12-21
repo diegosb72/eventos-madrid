@@ -1,5 +1,5 @@
 // sw.js completo y corregido
-const CACHE_VERSION = 'v4'; // ← súbelo manualmente solo cuando cambies
+const CACHE_VERSION = 'v5'; // ← súbelo manualmente solo cuando cambies
                              //    CSS/JS/HTML (archivos estáticos)
 
 const CACHE_NAME    = `eventos-madrid-${CACHE_VERSION}`;
